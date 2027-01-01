@@ -1,28 +1,28 @@
 // ── Layout constants ──────────────────────────────────────────────────────────
 
 ///|
-const SCREEN_WIDTH : Int = 960
+const SCREEN_WIDTH : Int32 = 960
 
 ///|
-const SCREEN_HEIGHT : Int = 620
+const SCREEN_HEIGHT : Int32 = 620
 
 ///|
-const FONT_SIZE : Int = 14
+const FONT_SIZE : Int32 = 14
 
 ///|
-const LINE_HEIGHT : Int = 18
+const LINE_HEIGHT : Int32 = 18
 
 ///|
-const HEADER_H : Int = 40
+const HEADER_H : Int32 = 40
 
 ///|
-const FOOTER_H : Int = 28
+const FOOTER_H : Int32 = 28
 
 ///|
-const MARGIN : Int = 8
+const MARGIN : Int32 = 8
 
 ///|
-const MAX_LINE_CHARS : Int = 130
+const MAX_LINE_CHARS : Int32 = 130
 
 // ── Mutable app state (safe: async runtime is single-threaded) ────────────────
 
@@ -31,7 +31,7 @@ struct AppState {
   mut loading : Bool
   lines : Array[String]
   mut status : String
-  mut scroll : Int
+  mut scroll : Int32
   mut timer_label : String // e.g. "spawn echo" — empty means no active timer
   mut timer_start : Int64 // @async.now() when timer started
 }
@@ -42,9 +42,9 @@ fn log(state : AppState, msg : String) -> Unit {
 }
 
 ///|
-fn split_long(s : String, max_chars : Int) -> Array[String] {
+fn split_long(s : String, max_chars : Int32) -> Array[String] {
   let out : Array[String] = []
-  let line : StringBuilder = StringBuilder::new()
+  let line : StringBuilder = StringBuilder()
   let mut n = 0
   for ch in s {
     let c = ch.to_int().unsafe_to_char()
@@ -89,13 +89,10 @@ async fn test_event_loop(state : AppState) -> Unit {
 
   // Test with_timeout (should succeed)
   try {
-    let val = @async.with_timeout(
-      1000,
-      async fn() -> Int {
-        @async.sleep(10)
-        42
-      },
-    )
+    let val = @async.with_timeout(1000, async fn() -> Int32 {
+      @async.sleep(10)
+      42
+    })
     log(state, "  with_timeout(1000ms, 10ms task): \{val}")
   } catch {
     e => log(state, "  with_timeout error: \{e}")
@@ -108,13 +105,14 @@ async fn test_tcp_sockets(state : AppState) -> Unit {
   log(state, "--- [2] TCP Sockets ---")
   @async.with_task_group(async fn(group) {
     // Start a local echo server
-    let server = @socket.TcpServer::new(@socket.Addr::parse("127.0.0.1:0"))
-    let addr = server.addr()
+    let server = @socket.TcpServer(@socket.Addr::parse("127.0.0.1:0"))
+    let addr = server.local_addr()
     log(state, "  server listening on \{addr}")
 
     // Server task: accept one connection, echo back what it reads, then close
     group.spawn_bg(async fn() {
-      let (conn, client_addr) = server.accept()
+      let conn = server.accept()
+      let client_addr = conn.remote_addr()
       log(state, "  server accepted from \{client_addr}")
       let data = conn.read_all()
       conn.write(data)
@@ -125,7 +123,7 @@ async fn test_tcp_sockets(state : AppState) -> Unit {
     // Client task: connect, send message, read echo
     let client = @socket.Tcp::connect(addr)
     log(state, "  client connected to \{addr}")
-    client.write("Hello from ASan test!")
+    client.write(b"Hello from ASan test!")
     client.close()
 
     // Read echo from server via a new connection is not feasible for echo test.
@@ -141,12 +139,11 @@ async fn test_file_io(state : AppState) -> Unit {
   let content = "MoonBit async file I/O test\nLine 2\nLine 3"
 
   // Write file
-  @fs.write_file(path, content, create=0o644)
+  @fs.write_text(path, content, permission=0o644)
   log(state, "  wrote \{content.length()} bytes to \{path}")
 
   // Read file back
-  let read_back = @fs.read_file(path)
-  let read_text = read_back.text()
+  let read_text = @fs.read_text(path)
   log(state, "  read back \{read_text.length()} bytes")
 
   // Verify content
@@ -166,7 +163,7 @@ async fn test_file_io(state : AppState) -> Unit {
   @fs.remove(path)
   let exists = @fs.exists(path)
   log(state, "  after remove, exists: \{exists}")
-  if not(exists) {
+  if !exists {
     log(state, "  [3] PASS")
   } else {
     log(state, "  [3] FAIL: file still exists")
@@ -177,15 +174,13 @@ async fn test_file_io(state : AppState) -> Unit {
 async fn test_process(state : AppState) -> Unit {
   log(state, "--- [4] Process (spawn + stdout + wait) ---")
 
-  // collect_stdout: exercises posix_spawn, pipe redirection, read, and waitpid
+  // collect stdout: exercises posix_spawn, pipe redirection, read, and waitpid
   state.timer_label = "collect_stdout ls"
   state.timer_start = @async.now()
-  let (exit_code, stdout) = @process.collect_stdout(
-    "/system/bin/ls",
-    ["/proc/self"],
-  )
+  let result = @process.run("/system/bin/ls", ["/proc/self"], stdout=Collect)
   state.timer_label = ""
-  let text = stdout.text()
+  let exit_code = result.exit_code
+  let text = result.stdout_text()
   let mut line_count = 1
   for ch in text {
     if ch == '\n' {
@@ -205,13 +200,15 @@ async fn test_process_cwd(state : AppState) -> Unit {
   log(state, "--- [6] Process with cwd ---")
   state.timer_label = "spawn ls cwd"
   state.timer_start = @async.now()
-  let (exit_code, stdout) = @process.collect_stdout(
+  let result = @process.run(
     "/system/bin/ls",
     ["."],
     cwd="/proc/self",
+    stdout=Collect,
   )
   state.timer_label = ""
-  let text = stdout.text()
+  let exit_code = result.exit_code
+  let text = result.stdout_text()
   let mut line_count = 1
   for ch in text {
     if ch == '\n' {
@@ -345,7 +342,7 @@ async fn main {
 
     // ── Render loop ──────────────────────────────────────────────────────
     let visible = (SCREEN_HEIGHT - HEADER_H - FOOTER_H) / LINE_HEIGHT
-    while not(@raylib.window_should_close()) {
+    while !@raylib.window_should_close() {
       @async.pause()
 
       // Flatten long lines for display
@@ -445,7 +442,13 @@ async fn main {
 
       // Footer
       let footer_y = SCREEN_HEIGHT - FOOTER_H
-      @raylib.draw_rectangle(0, footer_y, SCREEN_WIDTH, FOOTER_H, @raylib.lightgray)
+      @raylib.draw_rectangle(
+        0,
+        footer_y,
+        SCREEN_WIDTH,
+        FOOTER_H,
+        @raylib.lightgray,
+      )
       @raylib.draw_text(
         "\{state.status}  |  \{display_lines.length()} lines",
         MARGIN,
