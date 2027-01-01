@@ -1,9 +1,0 @@
-{
-  "name": "tonyfettes/raylibnetworkcurl",
-  "version": "0.1.0",
-  "deps": {
-    "tonyfettes/raylib": "0.2.2",
-    "moonbitlang/async": { "path": "../../../../../async" }
-  },
-  "preferred-target": "native"
-}

@@ -16,9 +16,6 @@ endif()
 set(MOONBIT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../moonbit)
 set(NATIVE_APP_GLUE_DIR ${ANDROID_NDK}/sources/android/native_app_glue)
 
-# Async C stubs from local submodule
-set(ASYNC_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../async/src)
-
 # --- Run moon check at configure time to refresh .mooncakes dependencies ---
 find_program(MOON_EXECUTABLE moon REQUIRED)
 execute_process(
@@ -45,27 +42,23 @@ add_custom_target(moonbit_codegen ALL
     COMMENT "Compiling MoonBit to C"
 )
 
-# --- Step 3: Build game shared library ---
+# --- Step 3: Build MoonBit runtime (including core/async C stubs) in isolation ---
+# Only MOON_HOME/include, no raylib paths, so raylib's external/dirent.h does not shadow system dirent.h.
+file(GLOB MOONBIT_RUNTIME_SRCS
+    "${RAYLIB_MOONBIT_MOON_HOME}/lib/runtime/*.c"
+)
+add_library(moonbit_runtime OBJECT ${MOONBIT_RUNTIME_SRCS})
+target_include_directories(moonbit_runtime PRIVATE
+    ${RAYLIB_MOONBIT_MOON_HOME}/include
+)
+target_compile_options(moonbit_runtime PRIVATE
+    -fwrapv -fno-strict-aliasing -Wno-unused-value
+)
+
+# --- Step 4: Build game shared library ---
 add_library(raylibnetworkcurl SHARED
     ${MOONBIT_GENERATED_C}
-    ${RAYLIB_MOONBIT_MOON_HOME}/lib/runtime.c
-    # Async C stubs (platform-guarded with #ifdef)
-    ${ASYNC_SRC_DIR}/internal/c_buffer/stub.c
-    ${ASYNC_SRC_DIR}/internal/env_util/stub.c
-    ${ASYNC_SRC_DIR}/internal/fd_util/stub.c
-    ${ASYNC_SRC_DIR}/internal/os_string/stub.c
-    ${ASYNC_SRC_DIR}/internal/time/time.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/epoll.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/kqueue.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/iocp.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/io_unix.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/io_windows.c
-    ${ASYNC_SRC_DIR}/internal/event_loop/thread_pool.c
-    ${ASYNC_SRC_DIR}/fs/stub.c
-    ${ASYNC_SRC_DIR}/process/stub.c
-    ${ASYNC_SRC_DIR}/socket/socket.c
-    ${ASYNC_SRC_DIR}/tls/openssl.c
-    ${ASYNC_SRC_DIR}/os_error/stub.c
+    $<TARGET_OBJECTS:moonbit_runtime>
     # Android native app glue
     ${NATIVE_APP_GLUE_DIR}/android_native_app_glue.c
 )
