@@ -33,10 +33,107 @@ add_subdirectory(
     ${CMAKE_CURRENT_BINARY_DIR}/raylib_moonbit
 )
 
-# --- Step 2: Run moon build to generate C ---
+# --- Step 2: Run moon build and ensure C source is emitted ---
+# Newer toolchains emit a host object (__moonbit_link_core__/<pkg>.o) instead of a .c file
+# on direct-object hosts. When that happens, invoke `moonc link-core -target native` using the
+# exact link-core command reported by `moon build --target native --dry-run` so Android NDK
+# can cross-compile the generated C.
 set(MOONBIT_GENERATED_C ${MOONBIT_DIR}/_build/native/debug/build/raylibnetworkcurl.c)
+set(_MOONBIT_CODEGEN_SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/moonbit_codegen.cmake)
+file(WRITE "${_MOONBIT_CODEGEN_SCRIPT}" [=[
+set(ENV{MOON_COMPRESSED_C} "0")
+execute_process(
+    COMMAND "${MOON_EXECUTABLE}" build --target native
+    WORKING_DIRECTORY "${MOONBIT_DIR}"
+    RESULT_VARIABLE _BUILD_RC
+)
+if(NOT _BUILD_RC EQUAL 0)
+    message(FATAL_ERROR "moon build --target native failed (rc=${_BUILD_RC})")
+endif()
+
+execute_process(
+    COMMAND "${MOON_EXECUTABLE}" build --target native --dry-run
+    WORKING_DIRECTORY "${MOONBIT_DIR}"
+    OUTPUT_VARIABLE _DRY_RUN_OUT
+    RESULT_VARIABLE _DRY_RUN_RC
+)
+if(NOT _DRY_RUN_RC EQUAL 0)
+    message(FATAL_ERROR "moon build --target native --dry-run failed (rc=${_DRY_RUN_RC})")
+endif()
+
+string(REPLACE "\r\n" "\n" _DRY_RUN_OUT "${_DRY_RUN_OUT}")
+string(REPLACE ";" "__SEMI__" _DRY_RUN_OUT "${_DRY_RUN_OUT}")
+string(REPLACE "\n" ";" _DRY_RUN_LINES "${_DRY_RUN_OUT}")
+
+set(_LINK_CORE_LINE "")
+foreach(_LINE IN LISTS _DRY_RUN_LINES)
+    if(_LINE MATCHES "(^|[/\\\\])moonc(\\.exe)?['\"]? link-core ")
+        string(REPLACE "__SEMI__" ";" _LINK_CORE_LINE "${_LINE}")
+        break()
+    endif()
+endforeach()
+
+if(_LINK_CORE_LINE STREQUAL "")
+    message(FATAL_ERROR "Could not locate 'moonc link-core' command in moon build --dry-run output")
+endif()
+
+separate_arguments(_LINK_ARGS NATIVE_COMMAND "${_LINK_CORE_LINE}")
+list(POP_FRONT _LINK_ARGS _MOONC_CMD)
+
+get_filename_component(_MOON_BIN_DIR "${MOON_EXECUTABLE}" DIRECTORY)
+find_program(_MOONC_EXE NAMES moonc HINTS "${_MOON_BIN_DIR}" "${MOON_HOME}/bin" REQUIRED)
+
+set(_NEW_ARGS "")
+set(_ORIG_OUTPUT "")
+set(_EXPECT_OUT FALSE)
+set(_EXPECT_TARGET FALSE)
+foreach(_ARG IN LISTS _LINK_ARGS)
+    string(REPLACE "$MOON_HOME" "${MOON_HOME}" _ARG "${_ARG}")
+    if(_EXPECT_OUT)
+        set(_ORIG_OUTPUT "${_ARG}")
+        list(APPEND _NEW_ARGS "${OUTPUT_C}")
+        set(_EXPECT_OUT FALSE)
+    elseif(_EXPECT_TARGET)
+        list(APPEND _NEW_ARGS "native")
+        set(_EXPECT_TARGET FALSE)
+    else()
+        list(APPEND _NEW_ARGS "${_ARG}")
+        if(_ARG STREQUAL "-o")
+            set(_EXPECT_OUT TRUE)
+        elseif(_ARG STREQUAL "-target")
+            set(_EXPECT_TARGET TRUE)
+        endif()
+    endif()
+endforeach()
+
+if(NOT _ORIG_OUTPUT MATCHES "\\.c$")
+    if(NOT IS_ABSOLUTE "${_ORIG_OUTPUT}")
+        set(_ORIG_OUTPUT "${MOONBIT_DIR}/${_ORIG_OUTPUT}")
+    endif()
+    if(NOT EXISTS "${OUTPUT_C}" OR "${_ORIG_OUTPUT}" IS_NEWER_THAN "${OUTPUT_C}")
+        execute_process(
+            COMMAND "${_MOONC_EXE}" ${_NEW_ARGS}
+            WORKING_DIRECTORY "${MOONBIT_DIR}"
+            RESULT_VARIABLE _LINK_RC
+        )
+        if(NOT _LINK_RC EQUAL 0)
+            message(FATAL_ERROR "moonc link-core failed to emit ${OUTPUT_C} (rc=${_LINK_RC})")
+        endif()
+    endif()
+endif()
+
+if(NOT EXISTS "${OUTPUT_C}")
+    message(FATAL_ERROR "Expected generated C file was not created: ${OUTPUT_C}")
+endif()
+]=])
+
 add_custom_target(moonbit_codegen ALL
-    COMMAND ${MOON_EXECUTABLE} build --target native
+    COMMAND ${CMAKE_COMMAND}
+        -DMOON_EXECUTABLE=${MOON_EXECUTABLE}
+        -DMOON_HOME=${RAYLIB_MOONBIT_MOON_HOME}
+        -DMOONBIT_DIR=${MOONBIT_DIR}
+        -DOUTPUT_C=${MOONBIT_GENERATED_C}
+        -P ${_MOONBIT_CODEGEN_SCRIPT}
     WORKING_DIRECTORY ${MOONBIT_DIR}
     BYPRODUCTS ${MOONBIT_GENERATED_C}
     COMMENT "Compiling MoonBit to C"
@@ -52,10 +149,18 @@ target_include_directories(moonbit_runtime PRIVATE
     ${RAYLIB_MOONBIT_MOON_HOME}/include
 )
 target_compile_options(moonbit_runtime PRIVATE
-    -fwrapv -fno-strict-aliasing -Wno-unused-value
+    -fwrapv -fno-strict-aliasing -ffp-contract=off -Wno-unused-value
+)
+target_compile_definitions(moonbit_runtime PRIVATE
+    MOONBIT_TRIAL_DELETION=1
 )
 
 # --- Step 4: Build game shared library ---
+set_source_files_properties(${MOONBIT_GENERATED_C} PROPERTIES
+    GENERATED TRUE
+    COMPILE_OPTIONS "-fwrapv;-fno-strict-aliasing;-ffp-contract=off;-Wno-unused-value"
+    COMPILE_DEFINITIONS "MOONBIT_TRIAL_DELETION=1"
+)
 add_library(raylibnetworkcurl SHARED
     ${MOONBIT_GENERATED_C}
     $<TARGET_OBJECTS:moonbit_runtime>
